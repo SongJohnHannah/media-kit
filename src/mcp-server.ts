@@ -16,10 +16,11 @@
  *   }
  *
  * Environment variables:
- *   MEDIAKIT_BROWSER_URL   — CDP URL (default: http://127.0.0.1:9333)
- *   MEDIAKIT_PROXY_URL     — HTTP proxy
- *   MEDIAKIT_OUTPUT_DIR    — download directory (default: /mnt/d/Download)
- *   CHROME_PATH            — Chrome executable path (auto-detect if unset)
+ *   MEDIAKIT_BROWSER_URL        — CDP URL (default: http://127.0.0.1:9333)
+ *   MEDIAKIT_PROXY_URL          — HTTP proxy
+ *   MEDIAKIT_OUTPUT_DIR         — download directory (default: /mnt/d/Download)
+ *   MEDIAKIT_CHROME_USER_DATA_DIR — Chrome profile dir (default: ~/.media-kit/browser/user-data)
+ *   CHROME_PATH                 — Chrome executable path (auto-detect if unset)
  */
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -29,8 +30,8 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { MediaKit, ensureChromeRunning, cdpOpenTab, cdpFetch, isCdpReady } from "./index.js";
-import { cdpScreenshot } from "./cdp-screenshot.js";
+import { MediaKit } from "./index.js";
+import { pwBrowse, pwRead, pwScreenshot, pwSearch } from "./playwright-client.js";
 
 // ── Config from env ──
 
@@ -38,13 +39,20 @@ const BROWSER_BASE_URL = process.env.MEDIAKIT_BROWSER_URL ?? "http://127.0.0.1:9
 const PROXY_URL = process.env.MEDIAKIT_PROXY_URL ?? "";
 const OUTPUT_DIR = process.env.MEDIAKIT_OUTPUT_DIR ?? "/mnt/d/Download";
 const CHROME_PATH = process.env.CHROME_PATH ?? process.env.MEDIAKIT_CHROME_PATH ?? "";
+const CHROME_USER_DATA_DIR = process.env.MEDIAKIT_CHROME_USER_DATA_DIR ?? "";
 
 // ── Safety ──
 
-const BLOCKED_PROTOCOLS = ["file:", "data:", "ftp:"];
+const BLOCKED_PROTOCOLS = [
+  "file:", "data:", "ftp:",
+  "chrome:", "javascript:", "blob:", "about:",
+];
 const PRIVATE_IP_PATTERNS = [
   /^127\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./,
-  /^0\./, /^169\.254\./, /^::1$/, /^fc00:/, /^fe80:/,
+  /^0\./, /^169\.254\./,
+  /^\[?::1\]?$/, // ::1 或 [::1] (Node URL API 保留括号)
+  /^\[?(fc|fd)[0-9a-f]{2}:/i, // fc00::/7 (fc00 + fd00), 带或不带 [ ]
+  /^\[?fe[89ab][0-9a-f]:/i,   // fe80::/10 (fe80/fe90/fea0/feb0), 带或不带 [ ]
 ];
 
 function validateUrl(url: string): string | null {
@@ -84,6 +92,13 @@ const BrowseSchema = z.object({
   url: UrlParam.describe("要在浏览器中打开的 URL"),
 });
 
+const SearchSchema = z.object({
+  queries: z.array(z.string().min(1)).min(1)
+    .describe("搜索关键词列表（多个并行执行）"),
+  limit: z.number().int().min(1).max(20).optional().default(10)
+    .describe("每个关键词最多返回几条结果"),
+});
+
 const ScreenshotSchema = z.object({
   url: UrlParam.describe("要截图的网页 URL"),
 });
@@ -92,11 +107,6 @@ const ScreenshotSchema = z.object({
 
 function maskPath(p: string): string {
   return p.replace(/^\/mnt\/[a-z]\//, "D:\\").replace(/^\/home\/[^/]+\//, "~/");
-}
-
-async function ensureBrowser(): Promise<boolean> {
-  const port = parseInt(new URL(BROWSER_BASE_URL).port || "9333", 10);
-  return ensureChromeRunning(port);
 }
 
 // ── Server ──
@@ -111,6 +121,7 @@ const kit = new MediaKit({
   proxyUrl: PROXY_URL || undefined,
   outputDir: OUTPUT_DIR,
   chromeExecutablePath: CHROME_PATH || undefined,
+  chromeUserDataDir: CHROME_USER_DATA_DIR || undefined,
 });
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -119,7 +130,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "download",
       description:
         "下载视频/音频/图片/文件。支持抖音、小红书、X/Twitter、YouTube、Bilibili 等 1800+ 平台。" +
-        "自动选择 CDP 浏览器或 yt-dlp。可转音频、转文字、分析画面。\n\n" +
+        "自动选择 CDP 浏览器或 yt-dlp。可转音频、转文字。\n\n" +
         "🚨 使用优先级：最后选择。请先尝试 web_fetch 等内置工具。仅当内置工具被目标网站拦截" +
         "（返回 403/验证码/空内容/反爬提示/JS 渲染空白）时，再使用此工具兜底。" +
         "它通过真实 CDP 浏览器加载，能绕过大多数反爬措施。\n\n" +
@@ -135,7 +146,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           extractAudio: { type: "boolean", description: "仅提取音频 mp3" },
           extractAudioTrack: { type: "boolean", description: "下载后额外提取音轨" },
           transcribe: { type: "boolean", description: "转录音频为文字" },
-          analyze: { type: "boolean", description: "分析视频画面" },
         },
         required: ["url"],
       },
@@ -185,6 +195,23 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ["url"],
       },
     },
+    {
+      name: "search",
+      description:
+        "在 DuckDuckGo HTML 上搜索多个关键词，返回合并的 URL 列表（markdown 格式）。" +
+        "底层走真实 CDP 浏览器，绕过大多数反爬。\n\n" +
+        "Triggers: 搜索 查找 搜一下 多个关键词 search look up",
+      inputSchema: {
+        type: "object",
+        properties: {
+          queries: { type: "array", items: { type: "string", minLength: 1 },
+            description: "搜索关键词列表（多个并行执行）" },
+          limit: { type: "number", minimum: 1, maximum: 20, default: 10,
+            description: "每个关键词最多返回几条结果" },
+        },
+        required: ["queries"],
+      },
+    },
   ],
 }));
 
@@ -198,7 +225,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const result = await kit.download({
           url: p.url, mediaType: p.mediaType, title: p.title, format: p.format,
           extractAudio: p.extractAudio, extractAudioTrack: p.extractAudioTrack,
-          transcribe: p.transcribe, analyze: p.analyze,
+          transcribe: p.transcribe,
         });
         if (!result.ok) {
           return { content: [{ type: "text", text: `下载失败: ${result.error}` }], isError: true };
@@ -213,11 +240,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "read": {
         const p = ReadSchema.parse(args);
-        const result = await kit.download({ url: p.url, mediaType: "text" });
-        if (!result.ok) {
-          return { content: [{ type: "text", text: `读取失败: ${result.error}` }], isError: true };
-        }
-        const text = result.text || "(页面无文字内容)";
+        const text = await pwRead(p.url);
         return {
           content: [
             { type: "text", text: `📄 ${p.url}\n\n${text.slice(0, 5000)}${text.length > 5000 ? "\n\n...(内容过长已截断)" : ""}` },
@@ -227,17 +250,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "browse": {
         const p = BrowseSchema.parse(args);
-        await ensureBrowser();
-        const tab = await cdpOpenTab(BROWSER_BASE_URL, p.url);
-        if (!tab) return { content: [{ type: "text", text: "浏览器打开失败" }], isError: true };
-        return { content: [{ type: "text", text: `✅ 已在 Chrome 中打开: ${p.url}\n请切换到 Windows Chrome 查看。` }] };
+        const tabIndex = await pwBrowse(p.url);
+        return { content: [{ type: "text", text: `✅ 已在 Chrome 中打开 (tab #${tabIndex}): ${p.url}\n请切换到 Windows Chrome 查看。` }] };
       }
 
       case "screenshot": {
         const p = ScreenshotSchema.parse(args);
-        await ensureBrowser();
-        const filePath = await cdpScreenshot(BROWSER_BASE_URL, p.url, OUTPUT_DIR);
-        if (!filePath) return { content: [{ type: "text", text: "截图失败" }], isError: true };
+        const filePath = await pwScreenshot(p.url);
         return {
           content: [
             { type: "text", text: `✅ 截图已保存: ${maskPath(filePath)}` },
@@ -246,11 +265,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
       }
 
+      case "search": {
+        const p = SearchSchema.parse(args);
+        const text = await pwSearch(p.queries, p.limit ?? 10);
+        return { content: [{ type: "text", text }] };
+      }
+
       default:
         throw new Error(`未知工具: ${name}`);
     }
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
+    let msg = err instanceof Error ? err.message : String(err);
+    const timeoutMatch = msg.match(/Timeout (\d+)ms exceeded/);
+    if (timeoutMatch) {
+      msg = `操作超时（${timeoutMatch[1]}ms）。可能原因：网络慢 / 目标站点无响应 / 内容加载慢`;
+    } else if (msg.length > 400) {
+      msg = msg.slice(0, 400) + "... (truncated)";
+    }
     return { content: [{ type: "text", text: `错误: ${msg}` }], isError: true };
   }
 });

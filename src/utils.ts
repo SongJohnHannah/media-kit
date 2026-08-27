@@ -3,8 +3,9 @@
  * Replace `logWarn` / `logInfo` with your own logger if desired.
  */
 
-export function logWarn(msg: string): void {
-  console.warn(`[media-kit] ${msg}`);
+export function logWarn(msg: string, extra?: unknown): void {
+  if (extra !== undefined) console.warn(`[media-kit] ${msg}`, extra);
+  else console.warn(`[media-kit] ${msg}`);
 }
 
 export function logInfo(msg: string): void {

@@ -9,23 +9,25 @@ CDP 浏览器 + yt-dlp 双引擎，支持 1800+ 平台视频/音频/图片/文�
 - **1800+ platforms** via yt-dlp (YouTube, Twitter/X, Instagram, TikTok, etc.)
 - **Chinese platforms** via CDP browser (Douyin, Xiaohongshu, Bilibili, etc.)
 - **Anti-blocking** — CDP real browser bypasses most anti-scraping measures
+- **DuckDuckGo search** — parallel multi-keyword query, markdown output, uddg-decoded URLs
 - **Audio extraction** from video via ffmpeg
 - **Whisper transcription** via local GPU
 - **Video frame analysis** via Ollama/Gemma 4 vision model
-- **MCP server** — exposes 4 tools to Claude Code
+- **MCP server** — exposes 5 tools to Claude Code
 
 ## MCP Server
 
-4 tools exposed to Claude Code:
+5 tools exposed to Claude Code:
 
 | Tool | Purpose | When to use |
 |------|---------|-------------|
 | `download` | Download videos/audio/images | Last resort — use when web_fetch gets blocked |
 | `read` | Extract text from webpages | Last resort — when web_fetch returns 403/blank/captcha |
-| `browse` | Open URL in Chrome browser | When you need to see/interact with a page manually |
+| `browse` | Open URL in Chrome browser | When you need to see/interact with a page manually; returns the 1-based tab number |
 | `screenshot` | Capture webpage screenshot | To preview page layout or save a snapshot |
+| `search` | Search multiple keywords on DuckDuckGo | When you need to find URLs by keyword |
 
-All tools work via Chrome CDP (real browser), so they bypass anti-scraping protections.
+`read` / `browse` / `screenshot` / `search` run on top of `playwright-core` connecting to the Chrome CDP endpoint (default `http://127.0.0.1:9333`), so they keep the user's logged-in sessions and bypass most anti-scraping checks. `download` keeps using yt-dlp + raw CDP fetch for 1800+ platforms.
 
 ## Quick Start
 
@@ -96,7 +98,7 @@ const text = await kit.download({
 |--------|---------|-------------|
 | `browserBaseUrl` | `http://127.0.0.1:9333` | Chrome CDP address |
 | `proxyUrl` | `""` | HTTP proxy URL |
-| `outputDir` | `/mnt/d/Download` | Default download directory |
+| `outputDir` | `/mnt/d/Download/original_video` | Default download directory (only used when imported directly as a library; MCP server mode uses `MEDIAKIT_OUTPUT_DIR`) |
 | `chromeExecutablePath` | auto-detected | Chrome/Edge/Brave binary |
 | `chromeExtraArgs` | `[]` | Extra Chrome flags |
 | `chromeUserDataDir` | `~/.media-kit/browser/user-data` | Chrome profile directory |
@@ -148,6 +150,45 @@ Supported browsers: Chrome, Chromium, Edge, Brave (auto-detected).
 - Chrome / Edge / Chromium / Brave (for CDP browser mode)
 - (Optional) Ollama with vision model for `analyze`
 - (Optional) Whisper for `transcribe`
+
+## Development
+
+```bash
+npm test    # 15 unit tests (parser + markdown formatter)
+```
+
+## For Other Skills
+
+`media-kit` is also a Chrome lifecycle manager. Other skills / scripts can drive
+the same Chrome instance (with its logged-in sessions) without re-implementing
+launch/connect logic.
+
+```ts
+import {
+  browserCdpUrl,
+  isBrowserReady,
+  ensureBrowser,
+  openBrowser,
+} from "media-kit";
+
+// Inspect / ensure the shared Chrome
+const url = browserCdpUrl();                       // "http://127.0.0.1:9333"
+if (!(await isBrowserReady())) {
+  await ensureBrowser();                            // launches Chrome if missing
+}
+
+// Open a URL. Same hostname reuses an existing tab; otherwise opens a new one.
+// Returns the 1-based tab number (its position in Chrome's tab bar, left→right).
+// Example: tab #1 = leftmost tab, tab #5 = 5th from left.
+const tab = await openBrowser("https://example.com");
+console.log(`Opened in tab #${tab}`);    // e.g. "Opened in tab #3"
+```
+
+Underlying primitives are also re-exported for finer control:
+
+```ts
+import { cdpOpenTab, cdpCloseTab, cdpFetch, cdpGetCookies, cdpEvaluate } from "media-kit";
+```
 
 ## License
 

@@ -102,7 +102,10 @@ export class MediaKit {
     // Route A: Audio extraction (yt-dlp -x)
     if (isAudioRequest) {
       const ytdlpResult = await ytdlpDownload(params, { browserBaseUrl });
-      if (ytdlpResult.ok) return ytdlpResult;
+      if (ytdlpResult.ok) {
+        await this.postProcess(ytdlpResult, { extractAudioTrack, transcribe });
+        return ytdlpResult;
+      }
       return {
         ok: false, method: "none", files: [],
         error: `Audio extraction failed for ${url}: ${ytdlpResult.error}`,
@@ -239,8 +242,13 @@ export { videoDlDownload } from "./videodl-tool.js";
 export { ytdlpDownload } from "./ytdlp-tool.js";
 export { cdpScrape, cdpScrapePage } from "./cdp-scrape-tool.js";
 export { compressIfNeeded } from "./compressor.js";
-export { cdpScreenshot } from "./cdp-screenshot.js";
 export { isChineseVideoDomain, isCdpFirstDomain, extractDomain } from "./domain-utils.js";
+export {
+  browserCdpUrl,
+  isBrowserReady,
+  ensureBrowser,
+  pwBrowse as openBrowser,
+} from "./playwright-client.js";
 export { resolveBin } from "./resolve-bin.js";
 export { transcribeAudio } from "./transcribe.js";
 
