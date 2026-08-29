@@ -1,5 +1,5 @@
 {
-  "name": "media-kit",
+  "name": "@songf/media-kit",
   "version": "1.1.0",
   "description": "Standalone media download toolkit — video/audio from 1800+ platforms via yt-dlp + Chrome CDP",
   "type": "module",
@@ -40,6 +40,10 @@
     "ffmpeg"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SongJohnHannah/media-kit.git"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "cheerio": "^1.0.0",
