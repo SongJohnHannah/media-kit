@@ -23,6 +23,7 @@ import { transcribeAudio } from "./transcribe.js";
 import { ensureChromeRunning } from "./cdp-client.js";
 import { cdpScrape } from "./cdp-scrape-tool.js";
 import { isChineseVideoDomain, isCdpFirstDomain } from "./domain-utils.js";
+import { validateNetworkTarget, validateResolvedHost } from "./network-policy.js";
 import type { MediaDownloadResult, MediaKitConfig, VideoDownloadParams } from "./types.js";
 import { logWarn } from "./utils.js";
 import { videoDlDownload } from "./videodl-tool.js";
@@ -70,6 +71,19 @@ export class MediaKit {
     const mediaType = options.mediaType ?? "auto";
 
     const start = Date.now();
+
+    // SSRF / private-IP guard: reject before any routing (CDP, yt-dlp, scrape).
+    // The CDP path navigates the local browser to this URL — without this
+    // check, a caller could pivot the browser into internal addresses.
+    const stringCheck = validateNetworkTarget(url);
+    if (stringCheck) {
+      return { ok: false, method: "none", files: [], error: `URL 被安全规则拦截: ${stringCheck}`, durationMs: Date.now() - start };
+    }
+    const resolvedCheck = await validateResolvedHost(url);
+    if (resolvedCheck) {
+      return { ok: false, method: "none", files: [], error: `URL 被安全规则拦截: ${resolvedCheck}`, durationMs: Date.now() - start };
+    }
+
     await fs.promises.mkdir(outputDir, { recursive: true });
 
     // Resolve browserBaseUrl: ensure Chrome CDP is running

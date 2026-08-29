@@ -32,6 +32,7 @@ import {
 import { z } from "zod";
 import { MediaKit } from "./index.js";
 import { pwBrowse, pwRead, pwScreenshot, pwSearch } from "./playwright-client.js";
+import { validateNetworkTarget } from "./network-policy.js";
 
 // ── Config from env ──
 
@@ -42,35 +43,13 @@ const CHROME_PATH = process.env.CHROME_PATH ?? process.env.MEDIAKIT_CHROME_PATH 
 const CHROME_USER_DATA_DIR = process.env.MEDIAKIT_CHROME_USER_DATA_DIR ?? "";
 
 // ── Safety ──
-
-const BLOCKED_PROTOCOLS = [
-  "file:", "data:", "ftp:",
-  "chrome:", "javascript:", "blob:", "about:",
-];
-const PRIVATE_IP_PATTERNS = [
-  /^127\./, /^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./,
-  /^0\./, /^169\.254\./,
-  /^\[?::1\]?$/, // ::1 或 [::1] (Node URL API 保留括号)
-  /^\[?(fc|fd)[0-9a-f]{2}:/i, // fc00::/7 (fc00 + fd00), 带或不带 [ ]
-  /^\[?fe[89ab][0-9a-f]:/i,   // fe80::/10 (fe80/fe90/fea0/feb0), 带或不带 [ ]
-];
-
-function validateUrl(url: string): string | null {
-  try {
-    const p = new URL(url);
-    if (BLOCKED_PROTOCOLS.includes(p.protocol)) return "不允许访问 file:// 等本地资源";
-    const h = p.hostname;
-    if (PRIVATE_IP_PATTERNS.some((r) => r.test(h)) || h === "localhost" || h === "localhost.localdomain")
-      return `不允许访问内网地址 ${h}`;
-    return null;
-  } catch {
-    return "无效 URL";
-  }
-}
+// validateNetworkTarget() lives in ./network-policy.ts — single source of
+// truth for SSRF / private-IP rejection across MCP entry points, yt-dlp,
+// and CDP-derived fetches.
 
 // ── Shared schemas ──
 
-const UrlParam = z.string().url().refine((u) => validateUrl(u) === null, { message: "URL 被安全规则拦截" });
+const UrlParam = z.string().url().refine((u) => validateNetworkTarget(u) === null, { message: "URL 被安全规则拦截" });
 
 const DownloadSchema = z.object({
   url: UrlParam.describe("视频/音频/图片 URL"),
@@ -112,7 +91,7 @@ function maskPath(p: string): string {
 // ── Server ──
 
 const server = new Server(
-  { name: "media-kit", version: "1.0.0" },
+  { name: "media-kit", version: "1.1.0" },
   { capabilities: { tools: {} } },
 );
 

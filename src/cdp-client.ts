@@ -16,6 +16,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { validateNetworkTarget, validateResolvedHost } from "./network-policy.js";
+import { safeFilename } from "./safe-path.js";
 import type { MediaKitConfig } from "./types.js";
 import { logWarn } from "./utils.js";
 
@@ -24,6 +26,28 @@ const execFileAsync = promisify(execFile);
 const COOKIE_CACHE_TTL_MS = 30 * 60 * 1000;
 const CHROME_READY_POLL_MS = 1000;
 const CHROME_READY_TIMEOUT_MS = 15_000;
+
+// PowerShell helper script for finding Chrome PIDs by user-data-dir.
+// Uses a declared parameter so PowerShell does parameter binding (NOT
+// string interpolation), preventing command injection via crafted
+// userDataDir values. Written to a fixed path under os.tmpdir() and
+// reused across calls.
+const PS_FIND_CHROME_SCRIPT = path.join(os.tmpdir(), "media-kit-find-chrome.ps1");
+const PS_FIND_CHROME_BODY = [
+  "param([string]$UserDataDir)",
+  'Get-CimInstance Win32_Process -Filter "Name=\'chrome.exe\'" |',
+  "  Where-Object { $_.CommandLine -like \"*$UserDataDir*\" } |",
+  "  Select-Object -ExpandProperty ProcessId",
+  "",
+].join("\n");
+let psScriptWritten = false;
+async function ensurePsScriptWritten(): Promise<void> {
+  if (psScriptWritten) return;
+  try {
+    await fs.promises.writeFile(PS_FIND_CHROME_SCRIPT, PS_FIND_CHROME_BODY, { mode: 0o600 });
+    psScriptWritten = true;
+  } catch { /* best-effort */ }
+}
 
 // ── Chrome process management ──
 
@@ -118,6 +142,26 @@ function isWsl(): boolean {
   }
 }
 
+/**
+ * IP that WSL2 uses to reach the Windows host (the eth0 IP visible from
+ * the Windows side). Parsed from /etc/resolv.conf. Returns null when not
+ * in WSL2 or when resolv.conf is unreadable.
+ *
+ * Security: we use this to bind Windows Chrome's CDP endpoint only to the
+ * address WSL2 actually needs — never 0.0.0.0 — so the CDP socket isn't
+ * reachable from other machines on the LAN.
+ */
+function getWslHostIp(): string | null {
+  if (!isWsl()) return null;
+  try {
+    const resolv = fs.readFileSync("/etc/resolv.conf", "utf-8");
+    const m = resolv.match(/^nameserver\s+(\S+)/m);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 function findWslWindowsUser(): string | null {
   try {
     const users = fs.readdirSync("/mnt/c/Users");
@@ -180,15 +224,14 @@ async function killChromeByUserDataDir(userDataDir: string): Promise<void> {
     if (process.platform === "linux" && fs.existsSync("/proc/version")) {
       const version = fs.readFileSync("/proc/version", "utf-8");
       if (version.toLowerCase().includes("microsoft")) {
-        // WSL2: find Chrome PIDs that match our user-data-dir, then taskkill those only
+        // WSL2: find Chrome PIDs that match our user-data-dir, then taskkill those only.
+        // Use a param() script file (not -Command + interpolation) so the
+        // userDataDir is bound as a string parameter, not parsed as PS code.
         try {
+          await ensurePsScriptWritten();
           const { stdout } = await execFileAsync(
             "powershell.exe",
-            [
-              "-NoProfile",
-              "-Command",
-              `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${userDataDir.replace(/\//g, "\\\\")}*' } | Select-Object -ExpandProperty ProcessId`,
-            ],
+            ["-NoProfile", "-File", PS_FIND_CHROME_SCRIPT, "-UserDataDir", userDataDir],
             { timeout: 10000 },
           );
           const pids = stdout
@@ -266,9 +309,21 @@ export async function ensureChromeRunning(cdpPort: number, config?: MediaKitConf
     "--no-startup-window",
     ...(config?.chromeExtraArgs ?? []),
   ];
-  if (isWindowsExe) {
-    // Windows Chrome from WSL2: bind on all interfaces so WSL2 can reach it
-    args.unshift("--remote-debugging-address=0.0.0.0");
+  if (isWindowsExe && isWsl()) {
+    // Windows Chrome from WSL2: bind ONLY to the IP WSL2 uses to reach the
+    // Windows host. Never 0.0.0.0 — that would expose CDP on the LAN.
+    const hostIp = getWslHostIp();
+    if (hostIp) {
+      args.unshift(`--remote-debugging-address=${hostIp}`);
+      logWarn(`[cdp-client] Windows Chrome CDP binding to WSL2 host IP ${hostIp} (narrow, not 0.0.0.0)`);
+    } else {
+      // Refuse to fall back to 0.0.0.0: if we can't determine the WSL2
+      // host IP, the user has to fix their network setup rather than
+      // silently leak CDP onto every interface.
+      logWarn("[cdp-client] Windows Chrome in WSL2 but no host IP in /etc/resolv.conf; binding 127.0.0.1 only (WSL2→Chrome may not reach CDP; check resolv.conf)");
+    }
+  } else if (isWindowsExe) {
+    // Native Windows process: Chrome's default 127.0.0.1 binding is fine.
   } else {
     // Linux Chrome in WSL2/Docker: run headless (no display needed)
     args.push("--headless=new");
@@ -720,9 +775,7 @@ export async function cdpExtractAndDownloadVideo(
   }
 
   const videoUrl = result.videoUrls[0];
-  const safeTitle = (result.title || filename || "video")
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-    .substring(0, 80);
+  const safeTitle = safeFilename(result.title || filename || "video", 80);
   const filePath = path.join(outputDir, `${safeTitle}.mp4`);
 
   await fs.promises.mkdir(outputDir, { recursive: true });
@@ -761,6 +814,13 @@ async function downloadThroughProxy(
   proxyUrl?: string,
   referer?: string,
 ): Promise<boolean> {
+  // SSRF guard: CDN URLs are browser-observed, not user-typed, but a
+  // malicious page can still cause Network.requestWillBeSent to surface
+  // http://127.0.0.1 or similar. Re-validate before the actual fetch.
+  if (validateNetworkTarget(fileUrl)) return false;
+  // DNS rebinding defense: re-check that the host still resolves to a
+  // public IP at the moment of fetch.
+  if (await validateResolvedHost(fileUrl)) return false;
   try {
     if (proxyUrl) {
       const proxyParsed = new URL(proxyUrl);
@@ -810,6 +870,8 @@ async function downloadThroughProxy(
 }
 
 async function downloadFileDirect(url: string, destPath: string, referer?: string): Promise<boolean> {
+  if (validateNetworkTarget(url)) return false;
+  if (await validateResolvedHost(url)) return false;
   try {
     const headers: Record<string, string> = { "User-Agent": "Mozilla/5.0" };
     if (referer) headers.Referer = referer;

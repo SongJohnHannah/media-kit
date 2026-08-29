@@ -11,7 +11,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { getCookiesFile } from "./cdp-client.js";
 import { compressIfNeeded } from "./compressor.js";
+import { validateNetworkTarget, validateResolvedHost } from "./network-policy.js";
 import { resolveBin } from "./resolve-bin.js";
+import { safeFilename } from "./safe-path.js";
 import type { DownloadedFile, MediaDownloadResult, VideoDownloadParams } from "./types.js";
 import { logWarn } from "./utils.js";
 
@@ -35,8 +37,14 @@ function resolveYtdlpBin(): string {
   throw new Error("yt-dlp not found. Install: pip install yt-dlp");
 }
 
-function sanitizeFolderName(name: string): string {
-  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "").substring(0, 100) || "untitled";
+// yt-dlp format selector allowlist. yt-dlp format strings are short tokens
+// like "best", "best[height<=720]", "bv*+ba/b". If user-supplied formats
+// ever contain spaces or `--`, yt-dlp's argv parser will treat them as
+// flags — so we restrict to the safe subset.
+function safeFormatSelector(s: string): string | null {
+  if (s.length > 64) return null;
+  if (!/^[A-Za-z0-9\[\]<>=*+/,\-_]+$/.test(s)) return null;
+  return s;
 }
 
 function detectFileType(filePath: string): DownloadedFile["type"] {
@@ -55,7 +63,7 @@ async function runYtdlp(params: VideoDownloadParams): Promise<{ success: boolean
   const bin = resolveYtdlpBin();
   const baseDir = params.outputDir?.trim() || DEFAULT_OUTPUT_DIR;
   const dateSubDir = new Date().toISOString().slice(0, 10);
-  const folderName = params.title ? sanitizeFolderName(params.title) : "%(title)s";
+  const folderName = params.title ? safeFilename(params.title, 100) : "%(title)s";
   const targetDir = path.join(baseDir, dateSubDir, folderName);
 
   const args: string[] = [
@@ -64,7 +72,13 @@ async function runYtdlp(params: VideoDownloadParams): Promise<{ success: boolean
     "--print", "after_move:filepath",
   ];
   if (params.cookieFilePath) args.splice(1, 0, "--cookies", params.cookieFilePath);
-  if (params.format && params.format !== "best") args.push("-f", params.format);
+  if (params.format && params.format !== "best") {
+    const safe = safeFormatSelector(params.format);
+    if (!safe) {
+      return { success: false, files: [], stderr: `invalid yt-dlp format selector: ${params.format}` };
+    }
+    args.push("-f", safe);
+  }
   if (params.extractAudio) args.push("-x", "--audio-format", "mp3");
   args.push(params.url);
 
@@ -90,6 +104,25 @@ export async function ytdlpDownload(
   options?: { browserBaseUrl?: string },
 ): Promise<MediaDownloadResult> {
   const start = Date.now();
+
+  const stringCheck = validateNetworkTarget(params.url);
+  if (stringCheck) {
+    return {
+      ok: false, method: "none", files: [],
+      error: `URL 被安全规则拦截: ${stringCheck}`,
+      durationMs: Date.now() - start,
+    };
+  }
+  // DNS-rebinding defense: confirm the hostname still resolves to a
+  // public IP at fetch time.
+  const resolvedCheck = await validateResolvedHost(params.url);
+  if (resolvedCheck) {
+    return {
+      ok: false, method: "none", files: [],
+      error: `URL 被安全规则拦截: ${resolvedCheck}`,
+      durationMs: Date.now() - start,
+    };
+  }
 
   let result = await runYtdlp(params);
   if (result.success) {
