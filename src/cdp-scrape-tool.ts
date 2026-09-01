@@ -18,13 +18,14 @@ import {
 } from "./cdp-client.js";
 import { compressIfNeeded } from "./compressor.js";
 import { extractDomain } from "./domain-utils.js";
+import { toNativeOutputDir } from "./native-path.js";
 import { resolveBin } from "./resolve-bin.js";
 import type { CdpPageContent, DownloadedFile, MediaDownloadResult } from "./types.js";
 import { logWarn } from "./utils.js";
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_OUTPUT_DIR = "/mnt/d/Download";
+const DEFAULT_OUTPUT_DIR = toNativeOutputDir("/mnt/d/Download");
 
 const EXTRACT_PAGE_JS = `(() => {
   const result = { title: document.title || 'untitled', url: location.href, text: '', images: [], videos: [] };

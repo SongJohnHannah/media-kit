@@ -2,13 +2,14 @@ import { chromium, type Browser } from "playwright-core";
 import path from "node:path";
 import fs from "node:fs";
 import { ensureChromeRunning, isCdpReady } from "./cdp-client.js";
+import { toNativeOutputDir } from "./native-path.js";
 import { parseDuckDuckGoHtml } from "./search/ddg-parser.js";
 import { formatSearchMarkdown } from "./search/markdown.js";
 import type { SearchSection } from "./search/types.js";
 import { logWarn } from "./utils.js";
 
 const BROWSER_BASE_URL = process.env.MEDIAKIT_BROWSER_URL ?? "http://127.0.0.1:9333";
-const OUTPUT_DIR = process.env.MEDIAKIT_OUTPUT_DIR ?? "/mnt/d/Download";
+const OUTPUT_DIR = toNativeOutputDir(process.env.MEDIAKIT_OUTPUT_DIR ?? "/mnt/d/Download");
 const CHROME_PATH = process.env.CHROME_PATH ?? "";
 const CHROME_USER_DATA_DIR = process.env.MEDIAKIT_CHROME_USER_DATA_DIR ?? "";
 

@@ -33,12 +33,13 @@ import { z } from "zod";
 import { MediaKit } from "./index.js";
 import { pwBrowse, pwRead, pwScreenshot, pwSearch } from "./playwright-client.js";
 import { validateNetworkTarget } from "./network-policy.js";
+import { toNativeOutputDir } from "./native-path.js";
 
 // ── Config from env ──
 
 const BROWSER_BASE_URL = process.env.MEDIAKIT_BROWSER_URL ?? "http://127.0.0.1:9333";
 const PROXY_URL = process.env.MEDIAKIT_PROXY_URL ?? "";
-const OUTPUT_DIR = process.env.MEDIAKIT_OUTPUT_DIR ?? "/mnt/d/Download";
+const OUTPUT_DIR = toNativeOutputDir(process.env.MEDIAKIT_OUTPUT_DIR ?? "/mnt/d/Download");
 const CHROME_PATH = process.env.CHROME_PATH ?? process.env.MEDIAKIT_CHROME_PATH ?? "";
 const CHROME_USER_DATA_DIR = process.env.MEDIAKIT_CHROME_USER_DATA_DIR ?? "";
 

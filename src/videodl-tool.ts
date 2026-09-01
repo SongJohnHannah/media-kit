@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { mergeVideoAudio, probeHasAudioTrack } from "./audio-extract.js";
 import { cdpExtractAndDownloadVideo, getCookiesFile } from "./cdp-client.js";
 import { compressIfNeeded } from "./compressor.js";
+import { toNativeOutputDir } from "./native-path.js";
 import { resolveBin } from "./resolve-bin.js";
 import type { DownloadedFile, MediaDownloadResult, VideoDownloadParams } from "./types.js";
 import { logWarn } from "./utils.js";
@@ -35,7 +36,7 @@ function needsCdpVideoExtraction(url: string): boolean {
   }
 }
 
-const DEFAULT_OUTPUT_DIR = "/mnt/d/Download/original_video";
+const DEFAULT_OUTPUT_DIR = toNativeOutputDir("/mnt/d/Download/original_video");
 
 function sanitizeFolderName(name: string): string {
   return (

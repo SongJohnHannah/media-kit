@@ -26,10 +26,11 @@ import { isChineseVideoDomain, isCdpFirstDomain } from "./domain-utils.js";
 import { validateNetworkTarget, validateResolvedHost } from "./network-policy.js";
 import type { MediaDownloadResult, MediaKitConfig, VideoDownloadParams } from "./types.js";
 import { logWarn } from "./utils.js";
+import { toNativeOutputDir } from "./native-path.js";
 import { videoDlDownload } from "./videodl-tool.js";
 import { ytdlpDownload } from "./ytdlp-tool.js";
 
-const DEFAULT_OUTPUT_DIR = "/mnt/d/Download/original_video";
+const DEFAULT_OUTPUT_DIR = toNativeOutputDir("/mnt/d/Download/original_video");
 
 export interface DownloadOptions {
   /** URL to download from */
@@ -162,7 +163,20 @@ export class MediaKit {
         downloadVideos: false,
         downloadText: !isVideoOnly,
       });
-      if (cdpResult.ok) return cdpResult;
+
+      // Bug-2 fix: when caller asked for mediaType=image, don't accept a
+      // text-only result (e.g. scraper hit a 404 page and extracted its
+      // body text). Treat absence of image files as failure.
+      if (cdpResult.ok) {
+        if (isImageOnly && !cdpResult.files.some((f) => f.type === "image")) {
+          return {
+            ok: false, method: "none", files: [],
+            error: `No images found at ${url} (page returned no extractable images; got ${cdpResult.text ? "text only" : "empty content"})`,
+            durationMs: Date.now() - start,
+          };
+        }
+        return cdpResult;
+      }
     }
 
     // Route E: Video on unknown/overseas sites → yt-dlp
@@ -185,10 +199,14 @@ export class MediaKit {
       };
     }
 
-    // Route F: CDP unavailable for text/image
+    // Route F: text/image request with no result.
+    // Distinguish "CDP unavailable" (browsersBaseUrl is unset / Chrome down)
+    // from "CDP up but scrape returned no content" (genuine miss).
     return {
       ok: false, method: "none", files: [],
-      error: `浏览器 CDP 不可用，无法从 ${url} 提取内容。请确保 Chrome/Edge/Brave 已安装，或查看日志确认原因`,
+      error: browserBaseUrl
+        ? `CDP browser scraped ${url} but found no extractable content (page may require login, return 404, or have no images on an image-type request)`
+        : `浏览器 CDP 不可用，无法从 ${url} 提取内容。请确保 Chrome/Edge/Brave 已安装，或查看日志确认原因`,
       durationMs: Date.now() - start,
     };
   }

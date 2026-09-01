@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { getCookiesFile } from "./cdp-client.js";
 import { compressIfNeeded } from "./compressor.js";
 import { validateNetworkTarget, validateResolvedHost } from "./network-policy.js";
+import { toNativeOutputDir } from "./native-path.js";
 import { resolveBin } from "./resolve-bin.js";
 import { safeFilename } from "./safe-path.js";
 import type { DownloadedFile, MediaDownloadResult, VideoDownloadParams } from "./types.js";
@@ -21,7 +22,7 @@ const execFileAsync = promisify(execFile);
 
 const YTDLP_TIMEOUT_MS = 300_000;
 const YTDLP_MAX_BUFFER = 10 * 1024 * 1024;
-const DEFAULT_OUTPUT_DIR = "/mnt/d/Download";
+const DEFAULT_OUTPUT_DIR = toNativeOutputDir("/mnt/d/Download");
 
 const YTDLP_RETRYABLE_ERRORS = [
   "http error 403", "sign in", "captcha", "unable to", "not found",
