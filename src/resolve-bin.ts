@@ -6,6 +6,24 @@
 import fs from "node:fs";
 import path from "node:path";
 
+/**
+ * Resolve the user's home directory as a native OS path.
+ * - Linux/macOS: $HOME as-is (e.g. /home/user)
+ * - Windows: prefer USERPROFILE, fall back to converted $HOME (which is
+ *   often "/c/Users/foo" under MSYS/Git-Bash). "/c/" → "C:\\" so the rest
+ *   of resolveBin can join paths natively.
+ */
+function getHomeDir(): string {
+  if (process.platform === "win32") {
+    if (process.env.USERPROFILE) return process.env.USERPROFILE;
+    const mshome = process.env.HOME || "";
+    const m = mshome.match(/^\/([a-zA-Z])(\/.*)?$/);
+    if (m) return `${m[1].toUpperCase()}:${(m[2] || "\\").replace(/\//g, "\\")}`;
+    return mshome || "C:\\Users\\Default";
+  }
+  return process.env.HOME || "/root";
+}
+
 const UNIX_TRUSTED = [
   "/usr/bin", "/bin", "/usr/sbin", "/sbin",
   "/usr/local/bin", "/opt/homebrew/bin", "/snap/bin",
@@ -40,8 +58,8 @@ export function resolveBin(name: string, extraDirs?: string[]): string | null {
   if (cached !== undefined) return cached;
 
   const dirs = [...UNIX_TRUSTED, ...(extraDirs ?? [])];
-  const home = process.env.HOME || "/root";
-  dirs.push(path.join(home, ".local/bin"), path.join(home, "bin"));
+  const home = getHomeDir();
+  dirs.push(path.join(home, ".local", "bin"), path.join(home, "bin"));
 
   for (const dir of dirs) {
     if (process.platform === "win32") {

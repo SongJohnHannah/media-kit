@@ -23,6 +23,16 @@ import { lookup } from "node:dns/promises";
 
 const ALLOWED_PROTOCOLS = ["http:", "https:"] as const;
 
+/**
+ * When MEDIAKIT_ALLOW_PRIVATE=1, skip the private-IP / loopback guard.
+ * Off by default — keeping SSRF protection tight. Set this only for
+ * trusted local dev / debugging against your own services.
+ */
+function isPrivateNetworkAllowed(): boolean {
+  const v = process.env.MEDIAKIT_ALLOW_PRIVATE;
+  return v === "1" || v === "true" || v === "yes";
+}
+
 const PRIVATE_IPV4_PATTERNS: RegExp[] = [
   /^127\./,                                                // 127.0.0.0/8 loopback
   /^10\./,                                                 // 10.0.0.0/8 private
@@ -92,8 +102,8 @@ export function validateNetworkTarget(url: string): string | null {
   }
   const host = parsed.hostname;
   if (!host) return "URL 必须包含主机名";
-  if (isPrivateHost(host)) {
-    return `不允许访问内网地址 ${host}`;
+  if (!isPrivateNetworkAllowed() && isPrivateHost(host)) {
+    return `不允许访问内网地址 ${host}（如需访问本机调试服务，请设置环境变量 MEDIAKIT_ALLOW_PRIVATE=1）`;
   }
   return null;
 }
