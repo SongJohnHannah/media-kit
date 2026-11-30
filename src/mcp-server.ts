@@ -114,7 +114,7 @@ async function archiveMarkdown(url: string, limit: number) {
 // ── Server ──
 
 const server = new Server(
-  { name: "media-kit", version: "1.5.1" },
+  { name: "media-kit", version: "1.5.3" },
   { capabilities: { tools: {} } },
 );
 
@@ -243,11 +243,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (p.engine === "browser") throw new Error("多页归档使用公开 HTTP，请将 engine 设为 auto 或 http");
           return await archiveMarkdown(p.url, p.archive.limit);
         }
-        const { text, title, url, engine } = await readWebPage(p.url, p.engine);
+        const { text, title, url, engine, imageUrls } = await readWebPage(p.url, p.engine);
         const header = title ? engine + " · " + title : engine;
         const truncated = text.length > maxChars ? "\n\n...(内容过长已截断)" : "";
-        const body = ["📄 " + url, header, "", text.slice(0, maxChars) + truncated].join("\n");
-        return { content: [{ type: "text", text: body }] };
+        const imageOrder = truncated && imageUrls?.length
+          ? "\n\n文章图片（原文顺序）\n" + imageUrls.map((image, index) => `${index + 1}. ${image}`).join("\n") : "";
+        const body = ["📄 " + url, header, "", text.slice(0, maxChars) + truncated + imageOrder].join("\n");
+        return { content: [{ type: "text", text: body }], ...(imageUrls?.length ? { structuredContent: { imageUrls } } : {}) };
       }
 
       case "crawl": {

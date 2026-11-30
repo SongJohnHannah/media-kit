@@ -1,6 +1,6 @@
 {
   "name": "@songf/media-kit",
-  "version": "1.5.1",
+  "version": "1.5.3",
   "description": "Standalone media download toolkit — video/audio from 1800+ platforms via yt-dlp + Chrome CDP",
   "type": "module",
   "main": "dist/index.js",

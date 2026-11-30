@@ -1,6 +1,6 @@
 # MediaKit
 
-MediaKit 1.5.1 provides media downloads and local web capture through MCP, with a Node.js library for media downloads and Chrome control.
+MediaKit 1.5.3 provides media downloads and local web capture through MCP, with a Node.js library for media downloads and Chrome control.
 
 支持使用 yt-dlp 和 Chrome 下载媒体，通过 MCP 读取网页正文、归档 Markdown、搜索和截图。
 
@@ -32,6 +32,7 @@ MediaKit 1.5.1 provides media downloads and local web capture through MCP, with 
 The built-in HTTP reader and Chrome share the same content extraction and Markdown conversion.
 
 - For a single page, `read` accepts a `url` and returns up to 5,000 characters. The default `auto` engine tries HTTP, then Chrome when JavaScript rendering or a browser session is needed. Set `engine` to `browser` to use your signed-in Chrome session, or `http` for direct reading. Recognized access pages are returned as errors.
+- For X articles, `read` preserves the cover and inline image order and exposes the ordered URLs in `structuredContent.imageUrls`. If the text is truncated, the response also lists all article images in that order.
 - To archive an entry page and its direct links, ask your MCP client to archive the URL. It can use the same `read` tool and pass `archive: {}` for the default limit of 10 pages, or `archive: { limit: 5 }` to save up to five pages. The `crawl` tool remains available with its existing `url` and `limit` arguments.
 - Archives use public HTTP, follow links within the starting directory, and respect `robots.txt`. MediaKit saves full Markdown files and an `index.json` with source URLs and errors under `MEDIAKIT_OUTPUT_DIR`. Supported page formats are HTML, Markdown, and plain text. The page limit is 30.
 
