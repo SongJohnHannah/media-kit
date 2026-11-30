@@ -17,7 +17,7 @@ const guardedLookup: LookupFunction = (host, options, callback) => {
 };
 
 const agent = new Agent({ connect: { lookup: guardedLookup } });
-export const webUserAgent = "MediaKit/1.5.0";
+export const webUserAgent = "MediaKit/1.5.1";
 const redirects = new Set([301, 302, 303, 307, 308]);
 const maxBytes = 4 * 1024 * 1024;
 

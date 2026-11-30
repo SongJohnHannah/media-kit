@@ -4,7 +4,7 @@
  *
  * Exposes browser automation tools to Claude Code via MCP:
  *   - download  → videos/images/audio from any site
- *   - read      → extract public Markdown or browser text from a webpage
+ *   - read      → read a page or route an archive request to the crawler
  *   - crawl     → archive pages from a public site as Markdown
  *   - browse    → open a URL in Chrome (user can see it)
  *   - screenshot → capture a webpage screenshot
@@ -66,15 +66,21 @@ const DownloadSchema = z.object({
   analyze: z.boolean().optional().describe("分析视频画面内容 (本地视觉模型)"),
 });
 
+const ArchiveOptionsSchema = z.object({
+  limit: z.number().int().min(1).max(30).default(10).describe("最多抓取的页面数"),
+});
+
 const ReadSchema = z.object({
   url: UrlParam.describe("要读取的网页 URL"),
   engine: z.enum(["auto", "http", "browser"]).default("auto")
     .describe("auto 自动切换，http 直接读取，browser 使用 Chrome 会话"),
+  archive: ArchiveOptionsSchema.optional()
+    .describe("用户要求批量抓取、归档或保存入口页及其链接时传入。默认页数使用空对象。读取、摘要或引用单页时省略。"),
 });
 
 const CrawlSchema = z.object({
   url: UrlParam.describe("公开网站的入口 URL"),
-  limit: z.number().int().min(1).max(30).default(10).describe("最多抓取的页面数"),
+  limit: ArchiveOptionsSchema.shape.limit,
 });
 
 const BrowseSchema = z.object({
@@ -98,10 +104,17 @@ function maskPath(p: string): string {
   return p.replace(/^\/mnt\/[a-z]\//, "D:\\").replace(/^\/home\/[^/]+\//, "~/");
 }
 
+async function archiveMarkdown(url: string, limit: number) {
+  const { saved, ignored, errors, robotsBlocked, folder } = await archiveSite(url, limit, OUTPUT_DIR);
+  const summary = `已归档 ${saved} 页 Markdown。${ignored} 页无可用正文，${errors} 个抓取错误，${robotsBlocked} 页受 robots.txt 限制。`;
+  const text = [summary, "保存目录：" + maskPath(folder), "index.json 记录来源、标题、跳过项和错误。"].join("\n");
+  return { content: [{ type: "text" as const, text }] };
+}
+
 // ── Server ──
 
 const server = new Server(
-  { name: "media-kit", version: "1.5.0" },
+  { name: "media-kit", version: "1.5.1" },
   { capabilities: { tools: {} } },
 );
 
@@ -141,12 +154,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "read",
-      description: "读取网页正文为 Markdown。默认先直接读取，失败后用 Chrome 重试。",
+      description:
+        "网页读取和 Markdown 归档的默认入口。用户要求阅读、摘要或引用一个链接时，传 url，先直接读取，失败后用 Chrome 重试。" +
+        "用户要求归档文档入口及其链接或批量保存网页时，在同一次调用中填写 archive，自动执行归档。",
       inputSchema: { ...z.toJSONSchema(ReadSchema, { io: "input" }), type: "object" },
     },
     {
       name: "crawl",
-      description: "将公开入口页及其直接链接归档为 Markdown，遵守 robots.txt。",
+      description: "显式归档公开入口页及其直接链接为 Markdown，遵守 robots.txt。日常网页任务也可通过 read 的 archive 参数执行。",
       inputSchema: { ...z.toJSONSchema(CrawlSchema, { io: "input" }), type: "object" },
     },
     {
@@ -224,6 +239,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "read": {
         const maxChars = 5000;
         const p = ReadSchema.parse(args?.engine === "firecrawl" ? { ...args, engine: "http" } : args);
+        if (p.archive) {
+          if (p.engine === "browser") throw new Error("多页归档使用公开 HTTP，请将 engine 设为 auto 或 http");
+          return await archiveMarkdown(p.url, p.archive.limit);
+        }
         const { text, title, url, engine } = await readWebPage(p.url, p.engine);
         const header = title ? engine + " · " + title : engine;
         const truncated = text.length > maxChars ? "\n\n...(内容过长已截断)" : "";
@@ -233,10 +252,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "crawl": {
         const { url, limit } = CrawlSchema.parse(args);
-        const { saved, ignored, errors, robotsBlocked, folder } = await archiveSite(url, limit, OUTPUT_DIR);
-        const summary = `已归档 ${saved} 页 Markdown。${ignored} 页无可用正文，${errors} 个抓取错误，${robotsBlocked} 页受 robots.txt 限制。`;
-        const text = [summary, "保存目录：" + maskPath(folder), "index.json 记录来源、标题、跳过项和错误。"].join("\n");
-        return { content: [{ type: "text", text }] };
+        return await archiveMarkdown(url, limit);
       }
 
       case "browse": {
