@@ -7,6 +7,8 @@ import { parseDuckDuckGoHtml } from "./search/ddg-parser.js";
 import { formatSearchMarkdown } from "./search/markdown.js";
 import type { SearchSection } from "./search/types.js";
 import { logWarn } from "./utils.js";
+import { extractHtml, postSelectors } from "./web-content.js";
+import { validateNetworkTarget, validateResolvedHost } from "./network-policy.js";
 
 const BROWSER_BASE_URL = process.env.MEDIAKIT_BROWSER_URL ?? "http://127.0.0.1:9333";
 const OUTPUT_DIR = toNativeOutputDir(process.env.MEDIAKIT_OUTPUT_DIR ?? "/mnt/d/Download");
@@ -44,17 +46,6 @@ function findPageForHost(context: ReturnType<Browser["contexts"]>[0], host: stri
   });
 }
 
-const READ_CONTENT_SELECTORS = [
-  '[data-testid="tweetText"]',
-  ".desc",
-  "#detail-desc",
-  "article",
-  "main",
-  "body",
-];
-
-const BLOCKED_TEXT = /posts are protected|log in to see|something went wrong/i;
-
 export async function pwBrowse(url: string): Promise<number> {
   return await withRetry(async () => {
     const browser = await connect();
@@ -70,28 +61,38 @@ export async function pwBrowse(url: string): Promise<number> {
   }, "browse");
 }
 
-export async function pwRead(url: string): Promise<string> {
-  return await withRetry(async () => {
+export async function pwRead(url: string) {
+  const rejected = await validateResolvedHost(url);
+  if (rejected) throw new Error(rejected);
+  const result = await withRetry(async () => {
     const browser = await connect();
     try {
       const context = browser.contexts()[0] ?? (await browser.newContext());
-      const host = new URL(url).hostname;
-      const page = findPageForHost(context, host) ?? (await context.newPage());
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
-      await page.waitForSelector(READ_CONTENT_SELECTORS.join(", "), { timeout: 10000 }).catch(() => {});
-      return await page.evaluate(({ selectors, blockedSrc }) => {
-        const blocked = new RegExp(blockedSrc, "i");
-        if (blocked.test((document.body as HTMLElement).innerText)) return "";
-        for (const sel of selectors) {
-          const el = document.querySelector(sel) as HTMLElement | null;
-          if (el && el.innerText.trim().length > 50) return el.innerText;
+      const page = await context.newPage();
+      try {
+        const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+        if (response && response.status() >= 400) return { problem: "网页返回 HTTP " + response.status() };
+        const selectors = postSelectors(page.url());
+        if (selectors.length) {
+          await page.waitForSelector(selectors.join(", "), { timeout: 5000 }).catch(() => {});
+        } else {
+          await page.waitForFunction(() => {
+            const content = document.body?.innerText.trim() ?? "";
+            return content && !/^(?:loading|加载中|正在加载)[.…\s]*$/i.test(content);
+          }, undefined, { timeout: 5000 }).catch(() => {});
         }
-        return (document.body as HTMLElement).innerText;
-      }, { selectors: READ_CONTENT_SELECTORS, blockedSrc: BLOCKED_TEXT.source });
+        const finalUrl = page.url();
+        const problem = validateNetworkTarget(finalUrl);
+        return problem ? { problem } : { html: await page.content(), url: finalUrl };
+      } finally {
+        await page.close();
+      }
     } finally {
       await browser.close();
     }
   }, "read");
+  if (!result.html) throw new Error(result.problem || "没有提取到正文");
+  return extractHtml(result.html, result.url);
 }
 
 export async function pwScreenshot(url: string): Promise<string> {

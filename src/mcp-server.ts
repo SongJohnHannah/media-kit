@@ -4,7 +4,8 @@
  *
  * Exposes browser automation tools to Claude Code via MCP:
  *   - download  → videos/images/audio from any site
- *   - read      → extract text content from any webpage
+ *   - read      → extract public Markdown or browser text from a webpage
+ *   - crawl     → archive pages from a public site as Markdown
  *   - browse    → open a URL in Chrome (user can see it)
  *   - screenshot → capture a webpage screenshot
  *
@@ -29,11 +30,12 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
+import { z } from "zod/v4";
 import { MediaKit } from "./index.js";
-import { pwBrowse, pwRead, pwScreenshot, pwSearch } from "./playwright-client.js";
+import { pwBrowse, pwScreenshot, pwSearch } from "./playwright-client.js";
 import { validateNetworkTarget } from "./network-policy.js";
 import { toNativeOutputDir } from "./native-path.js";
+import { archiveSite, readWebPage } from "./web-capture.js";
 
 // ── Config from env ──
 
@@ -65,7 +67,14 @@ const DownloadSchema = z.object({
 });
 
 const ReadSchema = z.object({
-  url: UrlParam.describe("要读取内容的网页 URL"),
+  url: UrlParam.describe("要读取的网页 URL"),
+  engine: z.enum(["auto", "http", "browser"]).default("auto")
+    .describe("auto 自动切换，http 直接读取，browser 使用 Chrome 会话"),
+});
+
+const CrawlSchema = z.object({
+  url: UrlParam.describe("公开网站的入口 URL"),
+  limit: z.number().int().min(1).max(30).default(10).describe("最多抓取的页面数"),
 });
 
 const BrowseSchema = z.object({
@@ -132,19 +141,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: "read",
-      description:
-        "读取网页的文字内容。适用于 X/Twitter 帖子、小红书笔记、知乎文章、新闻、博客等。" +
-        "自动通过 CDP 浏览器加载页面并提取正文。\n\n" +
-        "🚨 使用优先级：最后选择。请先用 web_fetch/WebFetch 等内置工具。仅当内置工具返回" +
-        "403/验证码/空白/JS 渲染失败/反爬拦截时，再用此工具兜底。\n\n" +
-        "Triggers: web_fetch被拦 反爬 403 空白页面 抓取不了 打不开 需要真实浏览器",
-      inputSchema: {
-        type: "object",
-        properties: {
-          url: { type: "string", description: "要读取的网页 URL（X、小红书、知乎、新闻等）" },
-        },
-        required: ["url"],
-      },
+      description: "读取网页正文为 Markdown。默认先直接读取，失败后用 Chrome 重试。",
+      inputSchema: { ...z.toJSONSchema(ReadSchema, { io: "input" }), type: "object" },
+    },
+    {
+      name: "crawl",
+      description: "将公开入口页及其直接链接归档为 Markdown，遵守 robots.txt。",
+      inputSchema: { ...z.toJSONSchema(CrawlSchema, { io: "input" }), type: "object" },
     },
     {
       name: "browse",
@@ -219,13 +222,21 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "read": {
-        const p = ReadSchema.parse(args);
-        const text = await pwRead(p.url);
-        return {
-          content: [
-            { type: "text", text: `📄 ${p.url}\n\n${text.slice(0, 5000)}${text.length > 5000 ? "\n\n...(内容过长已截断)" : ""}` },
-          ],
-        };
+        const maxChars = 5000;
+        const p = ReadSchema.parse(args?.engine === "firecrawl" ? { ...args, engine: "http" } : args);
+        const { text, title, url, engine } = await readWebPage(p.url, p.engine);
+        const header = title ? engine + " · " + title : engine;
+        const truncated = text.length > maxChars ? "\n\n...(内容过长已截断)" : "";
+        const body = ["📄 " + url, header, "", text.slice(0, maxChars) + truncated].join("\n");
+        return { content: [{ type: "text", text: body }] };
+      }
+
+      case "crawl": {
+        const { url, limit } = CrawlSchema.parse(args);
+        const { saved, ignored, errors, robotsBlocked, folder } = await archiveSite(url, limit, OUTPUT_DIR);
+        const summary = `已归档 ${saved} 页 Markdown。${ignored} 页无可用正文，${errors} 个抓取错误，${robotsBlocked} 页受 robots.txt 限制。`;
+        const text = [summary, "保存目录：" + maskPath(folder), "index.json 记录来源、标题、跳过项和错误。"].join("\n");
+        return { content: [{ type: "text", text }] };
       }
 
       case "browse": {

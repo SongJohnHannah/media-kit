@@ -10,24 +10,29 @@ CDP 浏览器 + yt-dlp 双引擎，支持 1800+ 平台视频/音频/图片/文�
 - **Chinese platforms** via CDP browser (Douyin, Xiaohongshu, Bilibili, etc.)
 - **Anti-blocking** — CDP real browser bypasses most anti-scraping measures
 - **DuckDuckGo search** — parallel multi-keyword query, markdown output, uddg-decoded URLs
+- **Web extraction** — extract HTML as Markdown and archive linked pages locally
 - **Audio extraction** from video via ffmpeg
 - **Whisper transcription** via local GPU
 - **Video frame analysis** via Ollama/Gemma 4 vision model
-- **MCP server** — exposes 5 tools to Claude Code
+- **MCP server** — exposes tools to Claude Code
 
 ## MCP Server
-
-5 tools exposed to Claude Code:
 
 | Tool | Purpose | When to use |
 |------|---------|-------------|
 | `download` | Download videos/audio/images | Last resort — use when web_fetch gets blocked |
-| `read` | Extract text from webpages | Last resort — when web_fetch returns 403/blank/captcha |
+| `read` | Read a page directly or through Chrome | Public pages and pages visible in your Chrome session |
+| `crawl` | Archive the entry page and its direct links as Markdown | Save public articles or documentation for local search |
 | `browse` | Open URL in Chrome browser | When you need to see/interact with a page manually; returns the 1-based tab number |
 | `screenshot` | Capture webpage screenshot | To preview page layout or save a snapshot |
 | `search` | Search multiple keywords on DuckDuckGo | When you need to find URLs by keyword |
 
-`read` / `browse` / `screenshot` / `search` run on top of `playwright-core` connecting to the Chrome CDP endpoint (default `http://127.0.0.1:9333`), so they keep the user's logged-in sessions and bypass most anti-scraping checks. `download` keeps using yt-dlp + raw CDP fetch for 1800+ platforms.
+`browse`, `screenshot`, `search` and the browser mode of `read` use Playwright with the configured Chrome CDP endpoint (default `http://127.0.0.1:9333`). `download` uses yt-dlp and CDP.
+
+### Local reading and archiving
+
+- `read` takes a `url` and returns up to 5,000 characters of Markdown. It tries HTTP first and uses Chrome when the page needs rendering or a session. Set `engine` to `browser` for your Chrome session, or `http` for direct reading.
+- `crawl` takes a `url` and optional `limit` (10 by default, up to 30). It uses HTTP to follow direct links within the starting path, respects robots.txt, and saves full Markdown files and `index.json` under `MEDIAKIT_OUTPUT_DIR`. It supports HTML, Markdown and plain text.
 
 ## Quick Start
 
