@@ -1,26 +1,24 @@
 # MediaKit
 
-Standalone media download toolkit + MCP server for Claude Code.
+MediaKit 1.5.0 provides media downloads and local web capture through MCP, with a Node.js library for media downloads and Chrome control.
 
-CDP 浏览器 + yt-dlp 双引擎，支持 1800+ 平台视频/音频/图片/文字下载。通过 MCP 协议暴露给 Claude Code，作为 web_fetch 被拦截时的兜底方案。
+支持使用 yt-dlp 和 Chrome 下载媒体，通过 MCP 读取网页正文、归档 Markdown、搜索和截图。
 
 ## Features
 
 - **1800+ platforms** via yt-dlp (YouTube, Twitter/X, Instagram, TikTok, etc.)
 - **Chinese platforms** via CDP browser (Douyin, Xiaohongshu, Bilibili, etc.)
-- **Anti-blocking** — CDP real browser bypasses most anti-scraping measures
 - **DuckDuckGo search** — parallel multi-keyword query, markdown output, uddg-decoded URLs
 - **Web extraction** — extract HTML as Markdown and archive linked pages locally
 - **Audio extraction** from video via ffmpeg
 - **Whisper transcription** via local GPU
-- **Video frame analysis** via Ollama/Gemma 4 vision model
 - **MCP server** — exposes tools to Claude Code
 
 ## MCP Server
 
 | Tool | Purpose | When to use |
 |------|---------|-------------|
-| `download` | Download videos/audio/images | Last resort — use when web_fetch gets blocked |
+| `download` | Download video, audio and images | Save media, extract audio or get a transcript |
 | `read` | Read a page directly or through Chrome | Public pages and pages visible in your Chrome session |
 | `crawl` | Archive the entry page and its direct links as Markdown | Save public articles or documentation for local search |
 | `browse` | Open URL in Chrome browser | When you need to see/interact with a page manually; returns the 1-based tab number |
@@ -31,29 +29,38 @@ CDP 浏览器 + yt-dlp 双引擎，支持 1800+ 平台视频/音频/图片/文�
 
 ### Local reading and archiving
 
-- `read` takes a `url` and returns up to 5,000 characters of Markdown. It tries HTTP first and uses Chrome when the page needs rendering or a session. Set `engine` to `browser` for your Chrome session, or `http` for direct reading.
-- `crawl` takes a `url` and optional `limit` (10 by default, up to 30). It uses HTTP to follow direct links within the starting path, respects robots.txt, and saves full Markdown files and `index.json` under `MEDIAKIT_OUTPUT_DIR`. It supports HTML, Markdown and plain text.
+The built-in HTTP reader and Chrome share the same content extraction and Markdown conversion.
+
+- `read` accepts a `url` and returns up to 5,000 characters of Markdown. The default `auto` engine tries HTTP, then Chrome when JavaScript rendering or a browser session is needed. Set `engine` to `browser` to use your signed-in Chrome session, or `http` for direct reading. Recognized access pages are returned as errors.
+- `crawl` accepts a `url` and optional `limit` (10 by default, up to 30). It uses HTTP to follow direct links within the starting directory and respects `robots.txt`. It saves full Markdown files and an `index.json` with source URLs and errors under `MEDIAKIT_OUTPUT_DIR`. Supported page formats are HTML, Markdown, and plain text.
 
 ## Quick Start
 
 ### 1. Install
 
 ```bash
-cd ~/www/mediaKit
-npm install
-npm run build        # build dist/
-npm link             # register media-kit-mcp command globally
+git clone https://github.com/SongJohnHannah/media-kit.git
+cd media-kit
+npm ci
+npm run build
 ```
 
 ### 2. Configure MCP (for Claude Code)
 
-In `~/.claude/settings.local.json`:
+To register the server for your Claude Code account, replace the example path with the absolute path to your checkout. [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp)
+
+```sh
+claude mcp add --transport stdio --scope user media-kit -- node "/absolute/path/to/media-kit/bin/media-kit-mcp.js"
+```
+
+For a project configuration, use the same absolute path in the project’s `.mcp.json`.
 
 ```json
 {
   "mcpServers": {
     "media-kit": {
-      "command": "media-kit-mcp"
+      "command": "node",
+      "args": ["/absolute/path/to/media-kit/bin/media-kit-mcp.js"]
     }
   }
 }
@@ -62,17 +69,27 @@ In `~/.claude/settings.local.json`:
 ### 3. Use in Claude
 
 ```
-你: 这个 X 帖子被拦截了，用 read 工具看看
-→ Claude 自动调 mediaKit read 通过 CDP 浏览器读取
+用 MediaKit 读取这条 X 帖子，把正文转成 Markdown。
 
-你: 下载这个抖音视频
-→ Claude 自动调 mediaKit download
+用 MediaKit 将这个文档入口页和它直接链接的页面归档，最多保存 10 页。
 ```
+
+## Update an existing installation
+
+Run these commands from the MediaKit checkout.
+
+```sh
+git pull --ff-only
+npm ci
+npm run build
+```
+
+Reconnect the MCP client to load the rebuilt server. If your setup uses the global `media-kit-mcp` command, run `npm link` from the checkout you want it to use. Applications that install MediaKit from a local path can reinstall from that checkout. Applications that vendor its source need to regenerate their bundled copy.
 
 ## Library Usage
 
 ```ts
-import { MediaKit } from "media-kit";
+import { MediaKit } from "@songf/media-kit";
 
 const kit = new MediaKit({
   browserBaseUrl: "http://127.0.0.1:9333",
@@ -89,10 +106,11 @@ if (result.ok) {
 }
 
 // Read webpage text
-const text = await kit.download({
+const page = await kit.download({
   url: "https://x.com/user/status/xxx",
   mediaType: "text",
 });
+if (page.ok) console.log(page.text);
 ```
 
 ## Config
@@ -115,6 +133,7 @@ const text = await kit.download({
 | `MEDIAKIT_BROWSER_URL` | `http://127.0.0.1:9333` | CDP URL |
 | `MEDIAKIT_PROXY_URL` | none | HTTP proxy |
 | `MEDIAKIT_OUTPUT_DIR` | `/mnt/d/Download` | Download directory |
+| `MEDIAKIT_CHROME_USER_DATA_DIR` | `~/.media-kit/browser/user-data` | Chrome profile directory for the shared session |
 | `CHROME_PATH` | auto-detect | Chrome executable path |
 
 ### download() options
@@ -128,14 +147,11 @@ const text = await kit.download({
 | `extractAudio` | `false` | Extract audio only (mp3) |
 | `extractAudioTrack` | `false` | Also extract mp3 from video |
 | `transcribe` | `false` | Transcribe audio via Whisper |
-| `analyze` | `false` | Analyze video frames via Ollama vision model |
 
 ## Browser Management
 
 - **Preference**: Windows Chrome (for WSL2 login sessions) → Linux Chrome (headless)
-- **Cold start**: ~15s (retry×3 → launch Chrome → ready)
-- **Reuse**: ~8ms (CDP check only, no polling)
-- **Lifetime**: Chrome stays running until manually killed
+- A running Chrome instance can be reused across tool calls.
 
 Supported browsers: Chrome, Chromium, Edge, Brave (auto-detected).
 
@@ -153,13 +169,12 @@ Supported browsers: Chrome, Chromium, Edge, Brave (auto-detected).
 - `yt-dlp` binary (for video downloads)
 - `ffmpeg` / `ffprobe` binary (for audio extraction)
 - Chrome / Edge / Chromium / Brave (for CDP browser mode)
-- (Optional) Ollama with vision model for `analyze`
 - (Optional) Whisper for `transcribe`
 
 ## Development
 
 ```bash
-npm test    # 15 unit tests (parser + markdown formatter)
+npm test
 ```
 
 ## For Other Skills
@@ -174,7 +189,7 @@ import {
   isBrowserReady,
   ensureBrowser,
   openBrowser,
-} from "media-kit";
+} from "@songf/media-kit";
 
 // Inspect / ensure the shared Chrome
 const url = browserCdpUrl();                       // "http://127.0.0.1:9333"
@@ -192,7 +207,7 @@ console.log(`Opened in tab #${tab}`);    // e.g. "Opened in tab #3"
 Underlying primitives are also re-exported for finer control:
 
 ```ts
-import { cdpOpenTab, cdpCloseTab, cdpFetch, cdpGetCookies, cdpEvaluate } from "media-kit";
+import { cdpOpenTab, cdpCloseTab, cdpFetch, cdpGetCookies, cdpEvaluate } from "@songf/media-kit";
 ```
 
 ## License

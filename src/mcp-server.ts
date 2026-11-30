@@ -101,7 +101,7 @@ function maskPath(p: string): string {
 // ── Server ──
 
 const server = new Server(
-  { name: "media-kit", version: "1.1.0" },
+  { name: "media-kit", version: "1.5.0" },
   { capabilities: { tools: {} } },
 );
 
